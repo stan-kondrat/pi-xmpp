@@ -21,13 +21,15 @@ The bridge works in three modes depending on how you configure `ownerJid` and `r
 - **XMPP Connection Management** — Connect, disconnect, and auto-reconnect to any XMPP server
 - **Direct Messaging** — Receive and respond to one-on-one chat messages
 - **MUC/Groupchat Support** — Join, leave, and participate in multi-user chat rooms
+- **Room occupant inspection** — `/xmpp-who` lists room occupants with show/status and last-seen time; roster is also persisted to `~/.pi/agent/tmp/xmpp/occupants-<account>.json` for out-of-process readers
+- **Room join presence** — On joining a room, the bridge announces `Joined at: <ts>` as MUC-scoped presence, visible to all room occupants (c2s presence is not propagated by Prosody MUCs)
 - **Presence Management** — Set your availability and status message
 - **Authorization & Pairing** — Auto-pair on first message, restrict to specific JIDs
 - **Auto-join Rooms** — Automatically join configured chat rooms on connect
 - **Auto-connect** — Per-account `autoConnect` flag (default: `false`) with instance-lock to prevent duplicate connections across Pi CLIs
 - **Connect Greeting** — Sends a ready notification DM to `ownerJid` on auto-connect
 - **Auto-routing** — If the agent forgets to call `xmpp_send`, the bridge automatically routes its text response back through XMPP
-- **Multi-instance safety** — Atomic filesystem lock prevents multiple Pi instances from auto-connecting the same account
+- **Multi-instance safety** — Atomic filesystem lock prevents multiple Pi instances from auto-connecting the same account; stale locks left by dead/crashed processes are detected (recorded PID check) and stolen automatically
 - **Text template system** — All user-facing strings are configurable via `prompts` (→ LLM) and `uiMessages` (→ notifications/XMPP wire) in `~/.pi/agent/xmpp.json` with `{placeholder}` interpolation
 - **Auth harness** — Authorization checks happen in the bridge runtime before any message reaches the LLM; 13 dedicated tests verify this invariant
 - **Companion Extension API** — Register inbound/outbound handlers, status providers, and slash commands
@@ -117,6 +119,7 @@ Connect to any account by name:
 | `/xmpp-join` | Join a MUC room (`--room`, `--nick`) |
 | `/xmpp-leave` | Leave a MUC room (`--room`) |
 | `/xmpp-set-presence` | Set presence (`--show`, `--status`) |
+| `/xmpp-who` | List occupants of the joined room with show/status and last-seen time |
 
 ## Configuration
 
@@ -136,6 +139,11 @@ for that account, auto-connect is skipped:
 > ℹ️ XMPP auto-connect skipped: work — another Pi instance already connected
 
 Manual `/xmpp-connect` always works regardless of the lock.
+
+If the lock file was left behind by a crashed or killed process, the lock is
+**stolen automatically**: each lock records the PID of the process that holds
+it, and a dead PID means the lock is removed and auto-connect proceeds.
+A healthy (running) PID still blocks the second instance as intended.
 
 ### Connect greeting
 

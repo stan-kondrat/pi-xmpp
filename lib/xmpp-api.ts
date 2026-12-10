@@ -199,7 +199,18 @@ export function createXmppClient(): XmppClientInstance {
 
         xmpp = newClient;
         setStatus("connecting");
-        await newClient.start();
+        // [PATCH] @xmpp/client's start() never settles when SASL auth fails:
+        // the stream stays "open" after <failure/> and start() neither
+        // resolves nor rejects. Awaiting it directly hangs the reconnect
+        // loop, so race a 20s timeout and let the failure path run.
+        const retryStart = newClient.start();
+        retryStart.catch(() => { /* handled via race */ });
+        await Promise.race([
+          retryStart,
+          new Promise((_resolve, reject) =>
+            setTimeout(() => reject(new Error("reconnect timeout after 20s (SASL auth may be failing)")), 20_000),
+          ),
+        ]);
       } catch (err) {
         // Surface the error so the bridge can log it
         for (const handler of errorHandlers) {
@@ -309,8 +320,21 @@ export function createXmppClient(): XmppClientInstance {
 
       setStatus("connecting");
       try {
-        await xmpp.start();
+        // [PATCH] @xmpp/client's start() never settles when SASL auth fails:
+        // the stream stays "open" after <failure/> and start() neither
+        // resolves nor rejects. Awaiting it directly hangs the host process
+        // (pi's onSessionStart) forever, so race a 20s timeout and let the
+        // failure path (reconnect loop) run instead.
+        const startPromise = xmpp.start();
+        startPromise.catch(() => { /* handled via race */ });
+        await Promise.race([
+          startPromise,
+          new Promise((_resolve, reject) =>
+            setTimeout(() => reject(new Error("connect timeout after 20s (SASL auth may be failing)")), 20_000),
+          ),
+        ]);
       } catch (error) {
+        try { await xmpp.stop(); } catch { /* ignore */ }
         setStatus("offline");
         // If the initial connection fails, start reconnection loop
         if (!explicitDisconnect) {
@@ -373,7 +397,12 @@ export function createXmppClient(): XmppClientInstance {
       // XEP-0085: Hint that we're actively sending
       msgChildren.push(xml("active", { xmlns: NS_CHAT_STATES }));
 
-      const attrs: Record<string, string> = { to };
+      const attrs: Record<string, string> = { to, id: crypto.randomUUID() };
+      // PATCH 0009: stanza id is REQUIRED when the message carries a XEP-198
+      // <request> (receipts) — modern gajim's receipts module raises
+      // ValueError on receipt requests without an id and the exception
+      // aborts message display (root cause of 'messages from conductor
+      // never appear in gajim since the Dec 2026 client upgrade').
       if (options?.type) attrs.type = options.type;
 
       await this.send(xml("message", attrs, ...msgChildren));
@@ -398,8 +427,16 @@ export function createXmppClient(): XmppClientInstance {
     },
 
     joinRoom(roomJid: string, nickname: string): void {
-      const fullRoomJid = `${roomJid}/${nickname}`;
-      this.sendPresence({ to: fullRoomJid });
+      // XEP-0045: join MUST carry <x xmlns="http://jabber.org/protocol/muc"/>
+      // (Prosody 13's new MUC rejects/half-accepts joins without it)
+      if (!xmpp) return;
+      xmpp
+        .send(
+          xml("presence", { to: `${roomJid}/${nickname}` }, [
+            xml("x", { xmlns: "http://jabber.org/protocol/muc" }),
+          ]),
+        )
+        .catch(() => {});
     },
 
     leaveRoom(roomJid: string): void {

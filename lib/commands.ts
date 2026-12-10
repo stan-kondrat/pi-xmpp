@@ -56,6 +56,10 @@ export interface XmppSlashCommandsDeps {
   getClientStatus: (name: string) => XmppConnectionStatus;
   getConnectedStatuses: () => Array<{ name: string; status: XmppConnectionStatus; jid?: string }>;
   getJoinedRooms: (name: string) => Array<{ room: string; occupants: number }>;
+  getOccupantDetails: (
+    name: string,
+    roomJid?: string,
+  ) => Array<{ room: string; occupants: Array<{ nick: string; show: string; status: string; at: number }> }>;
   getStatusDetail: (name: string) => { jid?: string; status: XmppConnectionStatus; rooms: Array<{ room: string; occupants: number }> };
   getRuntimeEvents: () => XmppRuntimeEventEntry[];
   joinRoomOnAccount: (name: string, room: string, nick: string) => void;
@@ -248,6 +252,45 @@ export function createXmppSlashCommands(deps: XmppSlashCommandsDeps) {
           }
         }
 
+        await deps.sendMessageToActiveTurn(lines.join("\n"));
+      },
+    },
+    {
+      name: "xmpp-who",
+      description:
+        "List occupants of the joined MUC room(s) with presence (show + status text). Usage: /xmpp-who [room@server] [--account account-name]",
+      handler: async (ctx: XmppExtensionCommandContext) => {
+        const args = parseArgs(ctx.rawArgs);
+        const roomFlag = args.room ?? args.r;
+        const accountName = args.account ?? args.a ?? deps.getConnectedAccounts()[0];
+        const bareword = extractFirstBareword(ctx.rawArgs.trim());
+
+        if (!accountName) {
+          await deps.sendMessageToActiveTurn("❌ No connected account. Usage: /xmpp-who [room@server]");
+          return;
+        }
+        const roomJid = roomFlag ?? (bareword && bareword.includes("@") ? bareword : undefined);
+        const rooms = deps.getOccupantDetails(accountName, roomJid);
+
+        if (rooms.length === 0) {
+          await deps.sendMessageToActiveTurn(
+            `ℹ️ No occupants tracked for ${accountName}${roomJid ? ` in ${roomJid}` : ""}. ` +
+              `Is the account in the room? (occupant list fills after join — see /xmpp-status)`,
+          );
+          return;
+        }
+        const now = Date.now();
+        const lines = [`**👥 ${accountName} — room occupants**`, ``];
+        for (const r of rooms) {
+          lines.push(`**${r.room}** (${r.occupants.length})`);
+          for (const o of r.occupants) {
+            const ageMin = Math.floor((now - o.at) / 60000);
+            const stale = ageMin >= 5 ? ` _(${ageMin}m no update)_` : "";
+            const state = o.show || "available";
+            lines.push(`  • **${o.nick}** — ${state}${o.status ? `: ${o.status}` : ""}${stale}`);
+          }
+        }
+        lines.push(``, `_chat/available = idle · dnd + status = working_`);
         await deps.sendMessageToActiveTurn(lines.join("\n"));
       },
     },

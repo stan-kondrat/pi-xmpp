@@ -5,7 +5,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -20,11 +20,29 @@ function getLockDir(accountName: string, agentDir?: string): string {
 }
 
 /**
+ * Returns true if the given pid refers to a live process.
+ */
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0); // signal 0 = existence check only
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM"; // exists but not ours
+  }
+}
+
+/**
  * Try to acquire the auto-connect lock for a specific account atomically.
  * Uses a per-account directory so different instances can auto-connect
  * different accounts simultaneously.
  * Returns true if this instance got the lock (should auto-connect).
  * Returns false if another instance holds it (skip auto-connect).
+ *
+ * Stale-lock recovery: the lock dir contains a `pid` file written at
+ * acquire time. If the lock exists but the holder process is dead (crash,
+ * SIGKILL, or SIGTERM handled incompletely), the lock is stolen — without
+ * this, one crashed pi process wedges the XMPP bridge forever.
  */
 export async function tryAcquireAutoConnectLock(
   accountName: string,
@@ -34,10 +52,33 @@ export async function tryAcquireAutoConnectLock(
   await mkdir(resolve(lockDir, ".."), { recursive: true }); // ensure parent exists
   try {
     await mkdir(lockDir);
-    return true;
   } catch {
-    return false; // another instance holds the lock for this account
+    // Lock exists — steal it if the holder is gone.
+    let stale = true;
+    try {
+      const pid = parseInt((await readFile(resolve(lockDir, "pid"), "utf8")).trim(), 10);
+      stale = !isPidAlive(pid);
+    } catch {
+      // No pid file: legacy lock (unpatched code) or crash between mkdir and
+      // pid write. Treat as stale if older than 30s (acquire writes the pid
+      // within milliseconds of mkdir).
+      try {
+        const ageMs = Date.now() - (await stat(lockDir)).mtimeMs;
+        stale = ageMs > 30_000;
+      } catch {
+        stale = true;
+      }
+    }
+    if (!stale) return false; // genuinely held by a live instance
+    try {
+      await rm(lockDir, { recursive: true, force: true });
+      await mkdir(lockDir);
+    } catch {
+      return false; // lost the race to another instance
+    }
   }
+  await writeFile(resolve(lockDir, "pid"), String(process.pid), "utf8").catch(() => {});
+  return true;
 }
 
 /**

@@ -16,6 +16,36 @@
 - [ ] **Config hot-reload** — Detect file changes to `~/.pi/agent/xmpp.json` without restart
 - [ ] **CLI `pi-xmpp` command** — Separate CLI tool for connection management outside Pi
 
+## Unreleased
+
+### Fixes ported from the pi/Prosody production kit (validated on conductor@robots.local, 2026-12)
+
+- **Auto-join rooms when the client comes online late** — rooms set in config
+  were only joined in the connect flow; the delayed online path (post-SASL) now
+  also joins the configured room. *(kit patch 0002)*
+- **Stale autoconnect lock stealing** — the per-account autoconnect lock now
+  records the holder's PID; if that PID is dead (crash/kill) the lock is stolen
+  and auto-connect proceeds. Previously a single crash blocked auto-connect
+  forever. *(kit patch 0004)*
+- **`/xmpp-who` room inspection** — new slash command lists occupants of the
+  joined room with show/status and last-seen time. Backed by per-occupant
+  presence tracking in the MUC handler; roster is also persisted to
+  `~/.pi/agent/tmp/xmpp/occupants-<account>.json`. *(kit patch 0005a/0005b)*
+- **Proper XEP-0045 MUC join stanza** — `joinRoom()` now sends
+  `<presence to='room/nick'><x xmlns='http://jabber.org/protocol/muc'/></presence>`.
+  The previous bare `<presence/>` was silently dropped by Prosody, so room
+  joins never completed. *(kit patch 0006)*
+- **`connect()` timeout guard** — a hanging connect now times out and reports
+  an error instead of leaving the extension in an unobservable state. *(kit patch 0007)*
+- **"Joined at" room presence** — on room join the bridge sends MUC-scoped
+  presence `Joined at: <ts>`, visible to all room occupants. (The first
+  iteration used c2s presence, which Prosody MUCs do not propagate — this is
+  the corrected in-room version.) *(kit patch 0008)*
+- **Stanza id on outgoing messages** — `sendMessage()` now sets a UUID stanza
+  id. Required for the XEP-198 receipt request it already attaches: modern
+  gajim's receipts module raises `Receipt can not be generated for messages
+  without id` and drops the message when the id is missing. *(kit patch 0009)*
+
 ## 0.4.0
 
 ### MUC authorization fix
